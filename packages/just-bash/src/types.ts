@@ -119,6 +119,18 @@ export interface CommandExecOptions {
   args?: string[];
 }
 
+/** Receives output that reaches the shell's own stdout or stderr. */
+export type OutputListener = (
+  stream: "stdout" | "stderr",
+  data: string,
+) => void;
+
+/**
+ * Supplies more of the shell's own stdin while the script runs. Resolves to
+ * the next piece of text, or `null` at end of input.
+ */
+export type StdinReader = () => Promise<string | null>;
+
 /**
  * Context provided to commands during execution.
  *

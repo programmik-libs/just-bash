@@ -57,6 +57,7 @@ import {
   effectiveRedirectFd,
   isNumericFdRedirection,
 } from "./numeric-fd-redirects.js";
+import { detachStdinReader } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 /**
@@ -1179,6 +1180,8 @@ export async function withPreparedRedirections(
     if (prepared.error) return preparedRedirectionError(prepared);
     const savedGroupStdin = ctx.state.groupStdin;
     const savedGroupStdinSourceFd = ctx.state.groupStdinSourceFd;
+    const restoreStdinReader =
+      prepared.stdin !== undefined ? detachStdinReader(ctx) : undefined;
     if (prepared.stdin !== undefined) {
       ctx.state.groupStdin = prepared.stdin;
       ctx.state.groupStdinSourceFd = prepared.stdinSourceFd;
@@ -1196,6 +1199,7 @@ export async function withPreparedRedirections(
         ctx.state.groupStdin = savedGroupStdin;
         ctx.state.groupStdinSourceFd = savedGroupStdinSourceFd;
       }
+      restoreStdinReader?.();
     }
   } catch (error) {
     if (!(error instanceof ControlFlowError) || !prepared) throw error;

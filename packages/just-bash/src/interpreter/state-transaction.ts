@@ -118,6 +118,8 @@ export function beginIsolatedShellState(state: InterpreterState): () => void {
     emptyCompletionSpec: state.emptyCompletionSpec,
     groupStdin: state.groupStdin,
     groupStdinSourceFd: state.groupStdinSourceFd,
+    streamOutput: state.streamOutput,
+    stdinReader: state.stdinReader,
     bashPid: state.bashPid,
     expansionExitCode: state.expansionExitCode,
     expansionStderr: state.expansionStderr,

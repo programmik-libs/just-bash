@@ -14,6 +14,7 @@ import {
   ReturnError,
 } from "../errors.js";
 import { failure, OK } from "../helpers/result.js";
+import { detachStdinReader } from "../terminal.js";
 import type { InterpreterContext } from "../types.js";
 
 export async function handleEval(
@@ -64,6 +65,7 @@ export async function handleEval(
   // `b` the second line rather than replay the first.
   const savedGroupStdin = ctx.state.groupStdin;
   const ownsStdin = stdinRedirected || (stdin !== undefined && stdin !== "");
+  const restoreStdinReader = ownsStdin ? detachStdinReader(ctx) : undefined;
   if (ownsStdin) {
     ctx.state.groupStdin = stdin ?? "";
   }
@@ -97,5 +99,6 @@ export async function handleEval(
     ) {
       ctx.state.groupStdin = savedGroupStdin;
     }
+    restoreStdinReader?.();
   }
 }

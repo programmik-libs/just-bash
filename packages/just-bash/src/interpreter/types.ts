@@ -17,6 +17,8 @@ import type {
   CommandRegistry,
   ExecResult,
   FeatureCoverageWriter,
+  OutputListener,
+  StdinReader,
   TraceCallback,
 } from "../types.js";
 import type { FdGroup } from "./fd-table.js";
@@ -24,6 +26,10 @@ import type { ProcessSubstitutionEntry } from "./process-substitution.js";
 
 export type InterpreterExecOptions = Omit<CommandExecOptions, "cwd"> & {
   cwd?: string;
+  /** @internal Terminal listener a nested shell streams its output to. */
+  internalStreamOutput?: OutputListener;
+  /** @internal Refills a nested shell's stdin while it is the caller's own. */
+  internalStdinReader?: StdinReader;
 };
 
 /**
@@ -319,6 +325,18 @@ export interface IOState {
   groupStdin?: string;
   /** Descriptor that supplied `groupStdin`, when it has a shared position. */
   groupStdinSourceFd?: number;
+  /**
+   * Where output goes as soon as a command finishes, while it reaches the
+   * shell's own stdout and stderr. Unset while an enclosing pipe or
+   * redirection captures it. Read through `terminalOutput()`, which also
+   * accounts for command and process substitution.
+   */
+  streamOutput?: OutputListener;
+  /**
+   * Refills `groupStdin` while it is the shell's own stdin. Unset whenever a
+   * pipe or redirection gives a scope another stdin.
+   */
+  stdinReader?: StdinReader;
   /** File descriptors for process substitution and here-docs */
   fileDescriptors?: Map<number, string>;
   /**

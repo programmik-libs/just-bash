@@ -83,7 +83,9 @@ import type {
   Command,
   CommandRegistry,
   FeatureCoverageWriter,
+  OutputListener,
   RuntimeCommand,
+  StdinReader,
   TraceCallback,
 } from "./types.js";
 
@@ -326,6 +328,70 @@ export interface ExecOptions {
    * positional parameters ($1, $2, "$@", etc.).
    */
   args?: string[];
+  /**
+   * Receives output while the script runs. Output that reaches the script's
+   * own stdout or stderr is passed here as soon as the command that wrote it
+   * finishes, decoded as text, in the order it was written. Output under a
+   * pipe, a command substitution or a redirection arrives when bash would
+   * write it to the terminal. The result still holds the complete stdout and
+   * stderr.
+   */
+  onOutput?: OutputListener;
+  /**
+   * Treats the script's own stdin as a terminal that can supply more input.
+   * When `read` has used up `stdin` without completing its line, it calls
+   * this and waits: resolve with the text that was typed, encoded like
+   * `stdin`, or with `null` (or `""`) for end of input. `read -p` then shows
+   * its prompt, which is delivered to `onOutput` before the wait. Reads from
+   * a pipe, a file or a here-document never call it.
+   */
+  readStdin?: StdinReader;
+}
+
+/** Run the host's stdin reader outside the script's defense-in-depth context. */
+function trustedStdinReader(
+  readStdin: StdinReader | undefined,
+): StdinReader | undefined {
+  if (!readStdin) return undefined;
+  return () => DefenseInDepthBox.runTrustedAsync(() => readStdin());
+}
+
+/** Internal options a nested exec uses to share its caller's terminal. */
+interface TerminalExecOptions {
+  internalStreamOutput?: OutputListener;
+  internalStdinReader?: StdinReader;
+}
+
+/**
+ * Forwards streamed output to the host and keeps a copy, so the final result
+ * can still carry the complete stdout and stderr.
+ */
+function createTranscript(onOutput: OutputListener): {
+  listener: OutputListener;
+  complete: (result: BashExecResult) => BashExecResult;
+} {
+  const chunks = { stdout: [] as string[], stderr: [] as string[] };
+  const listener: OutputListener = (stream, data) => {
+    const text = decodeBinaryToUtf8(data);
+    if (!text) return;
+    chunks[stream].push(text);
+    // Host code: keep it outside the script's defense-in-depth context.
+    DefenseInDepthBox.runTrusted(() => onOutput(stream, text));
+  };
+  const complete = (result: BashExecResult): BashExecResult => {
+    // What is left was never streamed: output of the last statement that
+    // ended in an error, or of a command the host did not see finish.
+    const stdout = decodeBinaryToUtf8(result.stdout);
+    const stderr = decodeBinaryToUtf8(result.stderr);
+    listener("stdout", stdout);
+    listener("stderr", stderr);
+    return {
+      ...result,
+      stdout: chunks.stdout.join(""),
+      stderr: chunks.stderr.join(""),
+    };
+  };
+  return { listener, complete };
 }
 
 export class Bash {
@@ -640,11 +706,22 @@ export class Bash {
     options?: ExecOptions,
   ): Promise<BashExecResult> {
     const executionScope = new ExecutionScope(this.limits, options?.signal);
+    const transcript = options?.onOutput
+      ? createTranscript(options.onOutput)
+      : undefined;
+    const scopeOptions: (ExecOptions & TerminalExecOptions) | undefined =
+      transcript || options?.readStdin
+        ? {
+            ...options,
+            internalStreamOutput: transcript?.listener,
+            internalStdinReader: trustedStdinReader(options?.readStdin),
+          }
+        : options;
     let result: BashExecResult;
     try {
       result = await this.execInScope(
         commandLine,
-        options,
+        scopeOptions,
         executionScope,
         0,
         options?.signal,
@@ -673,12 +750,15 @@ export class Bash {
         exitCode: 126,
       };
     }
+    if (transcript) finalResult = transcript.complete(finalResult);
     return commandLine.trim() ? this.logResult(finalResult) : finalResult;
   }
 
   private async execInScope(
     commandLine: string,
-    options: (ExecOptions & { newShell?: boolean }) | undefined,
+    options:
+      | (ExecOptions & TerminalExecOptions & { newShell?: boolean })
+      | undefined,
     executionScope: ExecutionScope,
     execDepth: number,
     parentSignal: AbortSignal | undefined,
@@ -845,16 +925,21 @@ export class Bash {
         // UTF-8 bytes. Callers that already prepared a byte buffer (e.g.
         // `Buffer.from(buf).toString("latin1")`) opt into raw passthrough
         // via `stdinKind: "bytes"`.
-        groupStdin: encodeStdinForPipeline(
-          effectiveOptions.stdin,
-          effectiveOptions.stdinKind,
-          this.limits.maxInputBytes,
-          this.limits.maxStringLength,
-          executionScope,
-          stdinAlreadyAccounted,
-        ),
+        // A stdin the host refills is open even before anything was typed.
+        groupStdin:
+          encodeStdinForPipeline(
+            effectiveOptions.stdin,
+            effectiveOptions.stdinKind,
+            this.limits.maxInputBytes,
+            this.limits.maxStringLength,
+            executionScope,
+            stdinAlreadyAccounted,
+          ) ?? (effectiveOptions.internalStdinReader ? "" : undefined),
         // Cooperative cancellation signal (used by timeout command)
         signal: effectiveOptions.signal,
+        // A host terminal, shared with nested `bash`/`sh` scripts
+        streamOutput: effectiveOptions.internalStreamOutput,
+        stdinReader: effectiveOptions.internalStdinReader,
         // Extra arguments injected directly into first command's arg list
         extraArgs: effectiveOptions.args,
       };

@@ -32,6 +32,7 @@ import {
   withPreparedRedirections,
 } from "./redirections.js";
 import { beginIsolatedShellState } from "./state-transaction.js";
+import { detachStdinReader } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 /**
@@ -82,8 +83,10 @@ async function executeSubshellBody(
   executeStatement: ExecuteStatementFn,
   stdinOwned: boolean,
 ): Promise<ExecResult> {
-  // Save any existing groupStdin and set new one from pipeline
+  // Save any existing groupStdin and set new one from pipeline. The
+  // isolated state of the subshell restores the stdin source afterwards.
   if (stdinOwned || stdin) {
+    detachStdinReader(ctx);
     ctx.state.groupStdin = stdin;
   }
 
@@ -236,10 +239,12 @@ async function executeGroupBody(
   // *second* line: putting the saved position back would replay a line the
   // inner group already consumed.
   const savedGroupStdin = ctx.state.groupStdin;
+  const restoreStdinReader = ownsStdin ? detachStdinReader(ctx) : undefined;
   if (ownsStdin) {
     ctx.state.groupStdin = effectiveStdin;
   }
   const restoreGroupStdin = (): void => {
+    restoreStdinReader?.();
     // A shared stdin can be consumed down to "" but never taken away:
     // `undefined` means "this scope has no stdin at all", which is not a read
     // position. If the body left `undefined` where the group inherited a

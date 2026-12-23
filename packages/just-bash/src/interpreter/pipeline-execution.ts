@@ -18,6 +18,7 @@ import { BadSubstitutionError, ErrexitError, ExitError } from "./errors.js";
 import { clearArray, setArrayElement } from "./helpers/array.js";
 import { OK } from "./helpers/result.js";
 import { beginIsolatedShellState } from "./state-transaction.js";
+import { withCapturedOutput } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 /**
@@ -99,7 +100,10 @@ export async function executePipeline(
     const outputCheckpoint = ctx.executionScope.outputBytesUsed;
     try {
       ctx.state.commandCount = ctx.executionScope.chargeCommand();
-      result = await executeCommand(command, stdin, !isFirst);
+      // Only the last stage writes to the terminal; earlier ones feed a pipe.
+      result = await withCapturedOutput(ctx, !isLast, () =>
+        executeCommand(command, stdin, !isFirst),
+      );
     } catch (error) {
       rethrowFatalExecutionError(error);
       // BadSubstitutionError should fail the command but not abort the script

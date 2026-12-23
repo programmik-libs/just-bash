@@ -54,6 +54,7 @@ import {
   type PreparedRedirections,
   withPreparedRedirections,
 } from "./redirections.js";
+import { detachStdinReader } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 /**
@@ -427,6 +428,9 @@ async function executeWhileBody(
   // Install groupStdin only for a stream this loop owns (see resolveLoopStdin)
   const loopStdin = resolveLoopStdin(prepared.stdin, stdin);
   const savedGroupStdin = ctx.state.groupStdin;
+  const restoreStdinReader = loopStdin.owns
+    ? detachStdinReader(ctx)
+    : undefined;
   if (loopStdin.owns) {
     ctx.state.groupStdin = loopStdin.stdin;
   }
@@ -531,6 +535,7 @@ async function executeWhileBody(
     if (loopStdin.owns) {
       ctx.state.groupStdin = savedGroupStdin;
     }
+    restoreStdinReader?.();
   }
 
   return output.build(exitCode);
@@ -559,6 +564,9 @@ async function executeUntilBody(
   // Install groupStdin only for a stream this loop owns (see resolveLoopStdin)
   const loopStdin = resolveLoopStdin(prepared.stdin, stdin);
   const savedGroupStdin = ctx.state.groupStdin;
+  const restoreStdinReader = loopStdin.owns
+    ? detachStdinReader(ctx)
+    : undefined;
   if (loopStdin.owns) {
     ctx.state.groupStdin = loopStdin.stdin;
   }
@@ -616,6 +624,7 @@ async function executeUntilBody(
     if (loopStdin.owns) {
       ctx.state.groupStdin = savedGroupStdin;
     }
+    restoreStdinReader?.();
   }
 
   return output.build(exitCode);

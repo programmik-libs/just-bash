@@ -113,6 +113,12 @@ import {
   executeSubshell as executeSubshellHelper,
   executeUserScript as executeUserScriptHelper,
 } from "./subshell-group.js";
+import {
+  redirectsOutput,
+  streamResult,
+  terminalOutput,
+  withCapturedOutput,
+} from "./terminal.js";
 import type {
   InterpreterContext,
   InterpreterExecOptions,
@@ -359,15 +365,13 @@ export class Interpreter {
         // ArithmeticError in expansion (e.g., echo $((42x))) - the command fails
         // but the script continues execution. This matches bash behavior.
         if (error instanceof ArithmeticError) {
-          output.append(
-            "stdout",
-            error.stdout,
-            error.internalOutputAccounting.stdout,
-          );
-          output.append(
-            "stderr",
-            error.stderr,
-            error.internalOutputAccounting.stderr,
+          output.appendResult(
+            this.streamToTerminal({
+              stdout: error.stdout,
+              stderr: error.stderr,
+              exitCode: 1,
+              internalOutputAccounting: error.internalOutputAccounting,
+            }),
           );
           exitCode = 1;
           this.ctx.state.lastExitCode = exitCode;
@@ -378,15 +382,13 @@ export class Interpreter {
         // BraceExpansionError for invalid ranges (e.g., {z..A} mixed case) - the command fails
         // but the script continues execution. This matches bash behavior.
         if (error instanceof BraceExpansionError) {
-          output.append(
-            "stdout",
-            error.stdout,
-            error.internalOutputAccounting.stdout,
-          );
-          output.append(
-            "stderr",
-            error.stderr,
-            error.internalOutputAccounting.stderr,
+          output.appendResult(
+            this.streamToTerminal({
+              stdout: error.stdout,
+              stderr: error.stderr,
+              exitCode: 1,
+              internalOutputAccounting: error.internalOutputAccounting,
+            }),
           );
           exitCode = 1;
           this.ctx.state.lastExitCode = exitCode;
@@ -402,8 +404,13 @@ export class Interpreter {
             throw error;
           }
           // Outside loops (level exceeded loop depth), silently continue with next statement
-          output.append("stdout", error.stdout);
-          output.append("stderr", error.stderr);
+          output.appendResult(
+            this.streamToTerminal({
+              stdout: error.stdout,
+              stderr: error.stderr,
+              exitCode: 0,
+            }),
+          );
           continue;
         }
         // Handle return - prepend accumulated output before propagating
@@ -472,7 +479,13 @@ export class Interpreter {
       !this.ctx.state.suppressVerbose &&
       node.sourceText
     ) {
-      statementOutput.append("stderr", `${node.sourceText}\n`);
+      statementOutput.appendResult(
+        this.streamToTerminal({
+          stdout: "",
+          stderr: `${node.sourceText}\n`,
+          exitCode: 0,
+        }),
+      );
     }
     let exitCode = 0;
     let lastExecutedIndex = -1;
@@ -486,7 +499,9 @@ export class Interpreter {
         if (operator === "&&" && exitCode !== 0) continue;
         if (operator === "||" && exitCode === 0) continue;
 
-        const result = await this.executePipeline(pipeline);
+        const result = this.streamToTerminal(
+          await this.executePipeline(pipeline),
+        );
         // Decode each pipeline's stdout to text via its explicit `stdoutKind`
         // before concatenating, so a statement that joins text-shaped and
         // byte-shaped pipelines with && / || does not interleave raw byte and
@@ -536,6 +551,12 @@ export class Interpreter {
     return statementOutput.build(exitCode);
   }
 
+  /** Show a result's output now when it reaches the terminal. */
+  private streamToTerminal(result: ExecResult): ExecResult {
+    const listener = terminalOutput(this.ctx);
+    return listener ? streamResult(this.ctx, result, listener) : result;
+  }
+
   private async executePipeline(node: PipelineNode): Promise<ExecResult> {
     return executePipelineHelper(this.ctx, node, (cmd, stdin, stdinOwned) =>
       this.executeCommand(cmd, stdin, stdinOwned),
@@ -552,6 +573,23 @@ export class Interpreter {
     node: CommandNode,
     stdin: string,
     stdinOwned = false,
+  ): Promise<ExecResult> {
+    // A command whose output reaches the terminal hands it over as soon as it
+    // finishes; one that redirects stdout or stderr keeps everything inside it
+    // collected until those redirections have been applied.
+    const listener = terminalOutput(this.ctx);
+    const result = await withCapturedOutput(
+      this.ctx,
+      listener !== undefined && redirectsOutput(node.redirections),
+      () => this.executeCommandWithSubstitutions(node, stdin, stdinOwned),
+    );
+    return listener ? streamResult(this.ctx, result, listener) : result;
+  }
+
+  private async executeCommandWithSubstitutions(
+    node: CommandNode,
+    stdin: string,
+    stdinOwned: boolean,
   ): Promise<ExecResult> {
     const procSubMark = markProcessSubstitutions(this.ctx);
     let result: ExecResult;

@@ -42,6 +42,7 @@ import type { ExecResult } from "../types.js";
 import { ExecutionLimitError, ExitError } from "./errors.js";
 import { checkFdLimit } from "./helpers/result.js";
 import { beginIsolatedShellState } from "./state-transaction.js";
+import { detachStdinReader } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 /**
@@ -277,7 +278,11 @@ async function runBody(
   ctx.substitutionDepth = currentDepth + 1;
   ctx.state.bashPid = ctx.state.nextVirtualPid++;
   ctx.state.suppressVerbose = true;
-  if (stdin !== undefined) ctx.state.groupStdin = stdin;
+  if (stdin !== undefined) {
+    // Isolated state restores the stdin source along with the rest.
+    detachStdinReader(ctx);
+    ctx.state.groupStdin = stdin;
+  }
 
   let result: ExecResult;
   try {

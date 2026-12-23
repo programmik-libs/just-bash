@@ -21,6 +21,7 @@ import {
   routeControlFlowError,
   SIMPLE_REDIRECTION_POLICY,
 } from "./redirections.js";
+import { redirectsOutput, withCapturedOutput } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 export function executeFunctionDef(
@@ -196,10 +197,11 @@ export async function callFunction(
     // not "read the enclosing shell's stdin".
     const stdinOwned =
       stdinRedirected || prepared.stdin !== undefined || stdin !== "";
-    const execResult = await ctx.executeCommand(
-      func.body,
-      effectiveStdin,
-      stdinOwned,
+    // Redirections on the definition apply to everything the body writes.
+    const execResult = await withCapturedOutput(
+      ctx,
+      redirectsOutput(func.redirections),
+      () => ctx.executeCommand(func.body, effectiveStdin, stdinOwned),
     );
     // Apply output redirections from the function definition using pre-expanded targets
     // e.g., fun() { echo hi; } 1>&2 should redirect output to stderr when called

@@ -20,6 +20,7 @@ import {
 } from "../helpers/ifs.js";
 import { checkNamerefReadonlyError } from "../helpers/readonly.js";
 import { result } from "../helpers/result.js";
+import { terminalOutput } from "../terminal.js";
 import type { InterpreterContext } from "../types.js";
 
 /**
@@ -41,16 +42,18 @@ function utf8CharLength(input: string, pos: number): number {
   return expected;
 }
 
-export function handleRead(
+export async function handleRead(
   ctx: InterpreterContext,
   args: string[],
   stdin: string,
   stdinSourceFd = -1,
-): ExecResult {
+  /** A pipe or a redirection gave this `read` its own fd 0, even if empty. */
+  stdinRedirected = false,
+): Promise<ExecResult> {
   // Parse options
   let raw = false;
   let delimiter = "\n";
-  let _prompt = "";
+  let prompt = "";
   let nchars = -1; // -n option: number of characters to read (with IFS splitting)
   let ncharsExact = -1; // -N option: read exactly N characters (no processing)
   let arrayName: string | null = null; // -a option: read into array
@@ -136,10 +139,10 @@ export function handleRead(
       } else if (ch === "p") {
         // -p requires value: either rest of this arg or next arg
         if (j + 1 < opt.length) {
-          _prompt = opt.substring(j + 1);
+          prompt = opt.substring(j + 1);
           return { nextArgIndex: argIndex + 1 };
         } else if (argIndex + 1 < args.length) {
-          _prompt = args[argIndex + 1];
+          prompt = args[argIndex + 1];
           return { nextArgIndex: argIndex + 2 };
         }
         return { nextArgIndex: argIndex + 1 };
@@ -240,8 +243,6 @@ export function handleRead(
     checkNamerefReadonlyError(ctx, name, "bash");
   }
 
-  // Note: prompt (-p) would typically output to terminal, but we ignore it in non-interactive mode
-
   // Handle -t 0: check if input is available without reading
   // In bash, -t 0 is a "poll" operation that always succeeds (returns 0) as long as
   // stdin is valid/readable. It doesn't actually read any data.
@@ -296,6 +297,32 @@ export function handleRead(
     effectiveStdin = ctx.state.groupStdin;
   }
 
+  // The shell's own stdin, while a host terminal can supply more of it.
+  const stdinReader =
+    !readsFromFd &&
+    stdinSourceFd < 0 &&
+    !stdinRedirected &&
+    stdin === "" &&
+    ctx.state.groupStdin !== undefined
+      ? ctx.state.stdinReader
+      : undefined;
+
+  // bash shows the -p prompt on stderr only when input comes from a
+  // terminal, before it reads anything. Show it now, ahead of any wait for
+  // input, unless its stderr is captured: then it travels with the result.
+  let promptOutput = "";
+  if (stdinReader && prompt) {
+    const listener = terminalOutput(ctx);
+    if (listener) {
+      ctx.executionScope.appendOutput("stderr", prompt, "read");
+      listener("stderr", prompt);
+    } else {
+      promptOutput = prompt;
+    }
+  }
+  const readResult = (exitCode: number): ExecResult =>
+    result("", promptOutput, exitCode);
+
   // Handle -d '' (empty delimiter) - reads until NUL byte
   // Empty string delimiter means read until NUL byte (\0)
   // Input is a latin1 byte buffer, and bash ends the line at the first
@@ -345,85 +372,85 @@ export function handleRead(
     }
   };
 
-  if (ncharsExact >= 0) {
-    // -N: Read exactly N characters (ignores delimiters, no IFS splitting)
-    let charCount = 0;
-    while (consumed < effectiveStdin.length && charCount < ncharsExact) {
-      consumed += utf8CharLength(effectiveStdin, consumed);
-      charCount++;
-    }
-    line = effectiveStdin.substring(0, consumed);
-    assertLineLimit(line);
-    foundDelimiter = charCount >= ncharsExact;
+  // Collect one record from what has arrived so far. Returns true when the
+  // input ran out before the record was complete.
+  const scanInput = (): boolean => {
+    line = "";
+    lineBytes = 0;
+    consumed = 0;
+    foundDelimiter = true;
 
-    // Consume from appropriate source
-    consumeInput(consumed);
-
-    // With -N, assign entire content to first variable (no IFS splitting)
-    const varName = varNames[0] || "REPLY";
-    ctx.state.env.set(varName, decodeBytesToUtf8(unsafeBytesFromLatin1(line)));
-    // Set remaining variables to empty
-    for (let j = 1; j < varNames.length; j++) {
-      ctx.state.env.set(varNames[j], "");
-    }
-    return result("", "", foundDelimiter ? 0 : 1);
-  } else if (nchars >= 0) {
-    // -n: Read at most N characters (or until delimiter/EOF), then apply IFS splitting
-    // In non-raw mode, backslash escapes are processed: \X counts as 1 char (the X)
-    let charCount = 0;
-    let inputPos = 0;
-    let hitDelimiter = false;
-    while (inputPos < effectiveStdin.length && charCount < nchars) {
-      const char = effectiveStdin[inputPos];
-      if (char === effectiveDelimiter) {
-        consumed = inputPos + 1;
-        hitDelimiter = true;
-        break;
+    if (ncharsExact >= 0) {
+      // -N: Read exactly N characters (ignores delimiters, no IFS splitting)
+      let charCount = 0;
+      while (consumed < effectiveStdin.length && charCount < ncharsExact) {
+        consumed += utf8CharLength(effectiveStdin, consumed);
+        charCount++;
       }
-      if (!raw && char === "\\" && inputPos + 1 < effectiveStdin.length) {
-        // Backslash escape: consume both chars, but only count as 1 char
-        // The escaped character is kept, backslash is removed
-        const nextChar = effectiveStdin[inputPos + 1];
-        if (nextChar === effectiveDelimiter && effectiveDelimiter === "\n") {
-          // Backslash-newline is a line continuation: consume both, don't count as a char
-          // Continue reading from the next line
-          inputPos += 2;
-          consumed = inputPos;
-          continue;
+      line = effectiveStdin.substring(0, consumed);
+      foundDelimiter = charCount >= ncharsExact;
+      return !foundDelimiter;
+    }
+
+    if (nchars >= 0) {
+      // -n: Read at most N characters (or until delimiter/EOF), then apply IFS splitting
+      // In non-raw mode, backslash escapes are processed: \X counts as 1 char (the X)
+      let charCount = 0;
+      let inputPos = 0;
+      let hitDelimiter = false;
+      while (inputPos < effectiveStdin.length && charCount < nchars) {
+        const char = effectiveStdin[inputPos];
+        if (char === effectiveDelimiter) {
+          consumed = inputPos + 1;
+          hitDelimiter = true;
+          break;
         }
-        if (nextChar === effectiveDelimiter) {
-          // Backslash-delimiter (non-newline): counts as one char (the escaped delimiter)
-          inputPos += 2;
+        if (!raw && char === "\\" && inputPos + 1 < effectiveStdin.length) {
+          // Backslash escape: consume both chars, but only count as 1 char
+          // The escaped character is kept, backslash is removed
+          const nextChar = effectiveStdin[inputPos + 1];
+          if (nextChar === effectiveDelimiter && effectiveDelimiter === "\n") {
+            // Backslash-newline is a line continuation: consume both, don't count as a char
+            // Continue reading from the next line
+            inputPos += 2;
+            consumed = inputPos;
+            continue;
+          }
+          if (nextChar === effectiveDelimiter) {
+            // Backslash-delimiter (non-newline): counts as one char (the escaped delimiter)
+            inputPos += 2;
+            charCount++;
+            appendLine(nextChar);
+            consumed = inputPos;
+            continue;
+          }
+          const escapedLength = utf8CharLength(effectiveStdin, inputPos + 1);
+          appendLine(
+            effectiveStdin.substring(
+              inputPos + 1,
+              inputPos + 1 + escapedLength,
+            ),
+          );
+          inputPos += 1 + escapedLength;
           charCount++;
-          appendLine(nextChar);
           consumed = inputPos;
-          continue;
+        } else {
+          const charLength = utf8CharLength(effectiveStdin, inputPos);
+          appendLine(effectiveStdin.substring(inputPos, inputPos + charLength));
+          inputPos += charLength;
+          charCount++;
+          consumed = inputPos;
         }
-        const escapedLength = utf8CharLength(effectiveStdin, inputPos + 1);
-        appendLine(
-          effectiveStdin.substring(inputPos + 1, inputPos + 1 + escapedLength),
-        );
-        inputPos += 1 + escapedLength;
-        charCount++;
-        consumed = inputPos;
-      } else {
-        const charLength = utf8CharLength(effectiveStdin, inputPos);
-        appendLine(effectiveStdin.substring(inputPos, inputPos + charLength));
-        inputPos += charLength;
-        charCount++;
-        consumed = inputPos;
       }
+      // For -n: success if we read enough characters OR if we hit the delimiter
+      // Failure (exit 1) only if EOF reached before nchars and before delimiter
+      foundDelimiter = charCount >= nchars || hitDelimiter;
+      return !foundDelimiter;
     }
-    // For -n: success if we read enough characters OR if we hit the delimiter
-    // Failure (exit 1) only if EOF reached before nchars and before delimiter
-    foundDelimiter = charCount >= nchars || hitDelimiter;
-    // Consume from appropriate source
-    consumeInput(consumed);
-  } else {
+
     // Read until delimiter, handling line continuation (backslash-newline) if not raw mode
     // Backslash-newline continuation is handled regardless of the delimiter - it's a line continuation feature
     // Backslash-delimiter escapes the delimiter, making it literal
-    consumed = 0;
     let inputPos = 0;
 
     while (inputPos < effectiveStdin.length) {
@@ -433,7 +460,7 @@ export function handleRead(
       if (char === effectiveDelimiter) {
         consumed = inputPos + effectiveDelimiter.length;
         foundDelimiter = true;
-        break;
+        return false;
       }
 
       // In non-raw mode, handle backslash escapes
@@ -464,29 +491,61 @@ export function handleRead(
       inputPos++;
     }
 
-    // If we exited the loop without finding a delimiter, we consumed everything
-    // foundDelimiter remains at initial value (true) only if we explicitly set it in the loop
-    // So check if we actually found the delimiter by seeing if we broke early
-    if (inputPos >= effectiveStdin.length) {
-      // We reached end of input without finding delimiter
-      foundDelimiter = false;
-      consumed = inputPos;
-      // Check if we got any content
-      if (line.length === 0 && effectiveStdin.length === 0) {
-        // No input at all - return failure
-        for (const name of varNames) {
-          ctx.state.env.set(name, "");
-        }
-        if (arrayName) {
-          clearArray(ctx, arrayName);
-        }
-        return result("", "", 1);
-      }
-    }
+    // We reached end of input without finding delimiter
+    foundDelimiter = false;
+    consumed = inputPos;
+    return true;
+  };
 
+  // While a host terminal backs the shell's own stdin, a record that is not
+  // complete yet waits for the next piece of typed input; anything else
+  // ends at the end of what it was given.
+  let ranOut = scanInput();
+  while (ranOut && stdinReader) {
+    const more = await stdinReader();
+    ctx.executionScope.throwIfAborted("read");
+    if (typeof more !== "string" || more === "") break;
+    const bytes = latin1FromBytes(encodeUtf8ToBytes(more));
+    if (bytes.length > ctx.limits.maxStringLength - effectiveStdin.length) {
+      throw new ExecutionLimitError(
+        `read: stdin size limit exceeded (${ctx.limits.maxStringLength} bytes)`,
+        "string_length",
+      );
+    }
+    ctx.executionScope.consumeInput(bytes.length, "read");
+    effectiveStdin += bytes;
+    ctx.state.groupStdin = effectiveStdin;
+    ranOut = scanInput();
+  }
+
+  if (ncharsExact >= 0) {
+    assertLineLimit(line);
     // Consume from appropriate source
     consumeInput(consumed);
+
+    // With -N, assign entire content to first variable (no IFS splitting)
+    const varName = varNames[0] || "REPLY";
+    ctx.state.env.set(varName, decodeBytesToUtf8(unsafeBytesFromLatin1(line)));
+    // Set remaining variables to empty
+    for (let j = 1; j < varNames.length; j++) {
+      ctx.state.env.set(varNames[j], "");
+    }
+    return readResult(foundDelimiter ? 0 : 1);
   }
+
+  if (nchars < 0 && ranOut && effectiveStdin.length === 0) {
+    // No input at all - return failure
+    for (const name of varNames) {
+      ctx.state.env.set(name, "");
+    }
+    if (arrayName) {
+      clearArray(ctx, arrayName);
+    }
+    return readResult(1);
+  }
+
+  // Consume from appropriate source
+  consumeInput(consumed);
 
   // The line was collected as raw bytes; shell variables hold text.
   line = decodeBytesToUtf8(unsafeBytesFromLatin1(line));
@@ -506,7 +565,7 @@ export function handleRead(
   // This preserves leading/trailing whitespace
   if (varNames.length === 1 && varNames[0] === "REPLY") {
     ctx.state.env.set("REPLY", processBackslashEscapes(line));
-    return result("", "", foundDelimiter ? 0 : 1);
+    return readResult(foundDelimiter ? 0 : 1);
   }
 
   // Split by IFS (default is space, tab, newline)
@@ -529,7 +588,7 @@ export function handleRead(
     for (let j = 0; j < words.length; j++) {
       setArrayElement(ctx, arrayName, j, processBackslashEscapes(words[j]));
     }
-    return result("", "", foundDelimiter ? 0 : 1);
+    return readResult(foundDelimiter ? 0 : 1);
   }
 
   // Use the advanced IFS splitting for read with proper whitespace/non-whitespace handling
@@ -564,5 +623,5 @@ export function handleRead(
     }
   }
 
-  return result("", "", foundDelimiter ? 0 : 1);
+  return readResult(foundDelimiter ? 0 : 1);
 }
