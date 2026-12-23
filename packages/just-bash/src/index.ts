@@ -140,5 +140,7 @@ export type {
   CommandContext,
   ExecResult,
   IFileSystem,
+  OutputListener,
   ResolvedCommandContext,
+  StdinReader,
 } from "./types.js";

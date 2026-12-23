@@ -340,10 +340,10 @@ export interface ExecOptions {
   /**
    * Treats the script's own stdin as a terminal that can supply more input.
    * When `read` has used up `stdin` without completing its line, it calls
-   * this and waits: resolve with the text that was typed, encoded like
-   * `stdin`, or with `null` (or `""`) for end of input. `read -p` then shows
-   * its prompt, which is delivered to `onOutput` before the wait. Reads from
-   * a pipe, a file or a here-document never call it.
+   * this and waits: resolve with the text that was typed (UTF-8 encoded
+   * into the script's stdin), or with `null` (or `""`) for end of input.
+   * `read -p` then shows its prompt, which is delivered to `onOutput` before
+   * the wait. Reads from a pipe, a file or a here-document never call it.
    */
   readStdin?: StdinReader;
 }

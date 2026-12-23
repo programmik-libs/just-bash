@@ -173,6 +173,22 @@ await env.exec("while true; do sleep 1; done", { signal: controller.signal });
 await env.exec("cat <<EOF\n  indented\nEOF", { rawScript: true });
 ```
 
+### Interactive Programs
+
+`onOutput` receives output while the script runs, and `readStdin` lets `read` wait for typed input, so a program can ask a question and get the answer:
+
+```typescript
+await env.exec('read -p "Your name? " name\necho "Hello, $name!"', {
+  // Called as soon as a command that writes to the terminal finishes
+  onOutput: (stream, data) => terminal.write(data),
+  // Called when `read` needs more of the script's own stdin;
+  // resolve with the typed text, or null at end of input
+  readStdin: () => terminal.readLine(),
+});
+```
+
+Output under a pipe, a command substitution or a redirection arrives when bash would write it to the terminal, and the result still holds the complete stdout and stderr. `read -p` shows its prompt only when `readStdin` is set, as bash does only for a terminal. Reads from a pipe, a file or a here-document never call `readStdin`. Nested `bash script.sh` and `sh script.sh` share both.
+
 ### Timezone
 
 `date` defaults to UTC (`%Z=UTC`, `%z=+0000`) regardless of the host clock, so the sandbox does not leak the host timezone. To opt into a specific zone, pass `TZ` as an initial env var:
