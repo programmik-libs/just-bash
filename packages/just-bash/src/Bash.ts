@@ -359,6 +359,7 @@ function trustedStdinReader(
 /** Internal options a nested exec uses to share its caller's terminal. */
 interface TerminalExecOptions {
   internalStreamOutput?: OutputListener;
+  internalCapturedOutput?: number;
   internalStdinReader?: StdinReader;
 }
 
@@ -939,6 +940,7 @@ export class Bash {
         signal: effectiveOptions.signal,
         // A host terminal, shared with nested `bash`/`sh` scripts
         streamOutput: effectiveOptions.internalStreamOutput,
+        capturedOutput: effectiveOptions.internalCapturedOutput,
         stdinReader: effectiveOptions.internalStdinReader,
         // Extra arguments injected directly into first command's arg list
         extraArgs: effectiveOptions.args,

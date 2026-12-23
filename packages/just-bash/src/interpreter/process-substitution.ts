@@ -42,7 +42,12 @@ import type { ExecResult } from "../types.js";
 import { ExecutionLimitError, ExitError } from "./errors.js";
 import { checkFdLimit } from "./helpers/result.js";
 import { beginIsolatedShellState } from "./state-transaction.js";
-import { detachStdinReader } from "./terminal.js";
+import {
+  CAPTURE_STDERR,
+  CAPTURE_STDOUT,
+  detachStdinReader,
+  withCapturedOutput,
+} from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 /**
@@ -286,7 +291,11 @@ async function runBody(
 
   let result: ExecResult;
   try {
-    result = await ctx.executeScript(body);
+    result = await withCapturedOutput(
+      ctx,
+      CAPTURE_STDOUT | CAPTURE_STDERR,
+      () => ctx.executeScript(body),
+    );
   } catch (error) {
     // Safety limits always propagate.
     rethrowFatalExecutionError(error);

@@ -28,6 +28,8 @@ export type InterpreterExecOptions = Omit<CommandExecOptions, "cwd"> & {
   cwd?: string;
   /** @internal Terminal listener a nested shell streams its output to. */
   internalStreamOutput?: OutputListener;
+  /** @internal Streams the caller collects instead of the terminal. */
+  internalCapturedOutput?: number;
   /** @internal Refills a nested shell's stdin while it is the caller's own. */
   internalStdinReader?: StdinReader;
 };
@@ -326,12 +328,15 @@ export interface IOState {
   /** Descriptor that supplied `groupStdin`, when it has a shared position. */
   groupStdinSourceFd?: number;
   /**
-   * Where output goes as soon as a command finishes, while it reaches the
-   * shell's own stdout and stderr. Unset while an enclosing pipe or
-   * redirection captures it. Read through `terminalOutput()`, which also
-   * accounts for command and process substitution.
+   * Host listener that receives output as soon as a command finishes. Read
+   * it through `terminalStreams()`, which leaves out captured streams.
    */
   streamOutput?: OutputListener;
+  /**
+   * Streams an enclosing pipe, substitution or redirection collects instead
+   * of the terminal: `CAPTURE_STDOUT` and `CAPTURE_STDERR` bits.
+   */
+  capturedOutput?: number;
   /**
    * Refills `groupStdin` while it is the shell's own stdin. Unset whenever a
    * pipe or redirection gives a scope another stdin.

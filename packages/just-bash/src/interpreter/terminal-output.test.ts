@@ -90,8 +90,47 @@ describe("ExecOptions.onOutput", () => {
     const result = await new Bash().exec("{ echo a; echo b >&2; } 2>&1", {
       onOutput,
     });
-    expect(chunks).toEqual([["stdout", "a\nb\n"]]);
+    expect(chunks).toEqual([
+      ["stdout", "a\n"],
+      ["stdout", "b\n"],
+    ]);
     expect(result.stdout).toBe("a\nb\n");
+    expect(result.stderr).toBe("");
+  });
+
+  it("captures only the stream a redirection reroutes", async () => {
+    const { chunks, onOutput } = recorder();
+    const result = await new Bash().exec(
+      "{ echo out; echo err >&2; } 2>/dev/null; echo end",
+      { onOutput },
+    );
+    expect(chunks).toEqual([
+      ["stdout", "out\n"],
+      ["stdout", "end\n"],
+    ]);
+    expect(result.stderr).toBe("");
+  });
+
+  it("delivers stderr of an earlier pipeline stage right away", async () => {
+    const { chunks, onOutput } = recorder();
+    const result = await new Bash().exec(
+      "{ echo err >&2; echo data; } | tr a-z A-Z",
+      { onOutput },
+    );
+    expect(chunks).toEqual([
+      ["stderr", "err\n"],
+      ["stdout", "DATA\n"],
+    ]);
+    expect(result.stdout).toBe("DATA\n");
+  });
+
+  it("pipes stderr with |& instead of delivering it", async () => {
+    const { chunks, onOutput } = recorder();
+    const result = await new Bash().exec(
+      "{ echo err >&2; echo data; } |& tr a-z A-Z",
+      { onOutput },
+    );
+    expect(chunks).toEqual([["stdout", "ERR\nDATA\n"]]);
     expect(result.stderr).toBe("");
   });
 

@@ -96,6 +96,7 @@ import { isNameref, resolveNameref } from "./helpers/nameref.js";
 import { recordSubstitutionExit } from "./helpers/substitution-status.js";
 import { getLiteralValue } from "./helpers/word-parts.js";
 import { openProcessSubstitution } from "./process-substitution.js";
+import { CAPTURE_STDOUT, withCapturedOutput } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 // Re-export extracted functions for use elsewhere
@@ -795,7 +796,9 @@ async function expandPart(
       const savedSuppressVerbose = ctx.state.suppressVerbose;
       ctx.state.suppressVerbose = true;
       try {
-        const result = await ctx.executeScript(part.body);
+        const result = await withCapturedOutput(ctx, CAPTURE_STDOUT, () =>
+          ctx.executeScript(part.body),
+        );
         const exitCode = result.exitCode;
         restoreState();
         ctx.state.suppressVerbose = savedSuppressVerbose;

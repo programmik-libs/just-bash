@@ -78,7 +78,6 @@ import { isReadonly } from "./helpers/readonly.js";
 import { failure, OK, testResult } from "./helpers/result.js";
 import { SHELL_BUILTINS } from "./helpers/shell-constants.js";
 import { computeIndexedArrayIndex } from "./simple-command-assignments.js";
-import { terminalOutput } from "./terminal.js";
 import {
   findFirstInPath as findFirstInPathHelper,
   handleCommandV as handleCommandVHelper,
@@ -959,7 +958,8 @@ export async function executeExternalCommand(
           stdinKind: "bytes",
           // A nested `bash`/`sh` script writes to the same terminal and, when
           // this command reads the shell's own stdin, waits for more of it.
-          internalStreamOutput: terminalOutput(ctx),
+          internalStreamOutput: ctx.state.streamOutput,
+          internalCapturedOutput: ctx.state.capturedOutput,
           internalStdinReader: commandStdinProvided
             ? undefined
             : ctx.state.stdinReader,

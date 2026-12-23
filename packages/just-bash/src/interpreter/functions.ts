@@ -21,7 +21,7 @@ import {
   routeControlFlowError,
   SIMPLE_REDIRECTION_POLICY,
 } from "./redirections.js";
-import { redirectsOutput, withCapturedOutput } from "./terminal.js";
+import { redirectedStreams, withCapturedOutput } from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 export function executeFunctionDef(
@@ -200,7 +200,7 @@ export async function callFunction(
     // Redirections on the definition apply to everything the body writes.
     const execResult = await withCapturedOutput(
       ctx,
-      redirectsOutput(func.redirections),
+      redirectedStreams(func.redirections),
       () => ctx.executeCommand(func.body, effectiveStdin, stdinOwned),
     );
     // Apply output redirections from the function definition using pre-expanded targets

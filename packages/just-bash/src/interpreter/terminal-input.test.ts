@@ -155,6 +155,7 @@ describe("ExecOptions.readStdin", () => {
       ["stdout", "Привет, Аня\n"],
       ["stdout", "конец\n"],
     ]);
+    expect(result.stdout).toBe("Привет, Аня\nконец\n");
   });
 
   it("reads the terminal inside command substitution", async () => {
@@ -164,6 +165,28 @@ describe("ExecOptions.readStdin", () => {
       term,
     );
     expect(result.stdout).toBe("[Аня]\n");
+  });
+
+  it("shows a prompt asked from inside command substitution", async () => {
+    const term = terminal(["Аня\n"]);
+    const result = await new Bash().exec(
+      'ask() { read -p "$1 " reply; echo "$reply"; }\nname=$(ask "Как тебя зовут?")\necho "Привет, $name!"',
+      term,
+    );
+    expect(term.seenBeforeAnswer).toEqual([[["stderr", "Как тебя зовут? "]]]);
+    expect(result.stdout).toBe("Привет, Аня!\n");
+    expect(result.stderr).toBe("Как тебя зовут? ");
+  });
+
+  it("keeps the prompt hidden when stderr is redirected away", async () => {
+    const term = terminal(["Аня\n"]);
+    const result = await new Bash().exec(
+      'read -p "Имя? " n 2>/dev/null; echo "[$n]"',
+      term,
+    );
+    expect(term.seenBeforeAnswer).toEqual([[]]);
+    expect(result.stdout).toBe("[Аня]\n");
+    expect(result.stderr).toBe("");
   });
 
   it("stops when aborted while waiting", async () => {

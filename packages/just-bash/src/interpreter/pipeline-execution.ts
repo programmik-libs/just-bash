@@ -18,7 +18,11 @@ import { BadSubstitutionError, ErrexitError, ExitError } from "./errors.js";
 import { clearArray, setArrayElement } from "./helpers/array.js";
 import { OK } from "./helpers/result.js";
 import { beginIsolatedShellState } from "./state-transaction.js";
-import { withCapturedOutput } from "./terminal.js";
+import {
+  CAPTURE_STDERR,
+  CAPTURE_STDOUT,
+  withCapturedOutput,
+} from "./terminal.js";
 import type { InterpreterContext } from "./types.js";
 
 /**
@@ -100,8 +104,12 @@ export async function executePipeline(
     const outputCheckpoint = ctx.executionScope.outputBytesUsed;
     try {
       ctx.state.commandCount = ctx.executionScope.chargeCommand();
-      // Only the last stage writes to the terminal; earlier ones feed a pipe.
-      result = await withCapturedOutput(ctx, !isLast, () =>
+      // Stages before the last feed the pipe their stdout, and with `|&`
+      // their stderr too; the rest reaches the terminal as usual.
+      const piped = isLast
+        ? 0
+        : CAPTURE_STDOUT | (node.pipeStderr?.[i] ? CAPTURE_STDERR : 0);
+      result = await withCapturedOutput(ctx, piped, () =>
         executeCommand(command, stdin, !isFirst),
       );
     } catch (error) {

@@ -12,6 +12,7 @@ import { Parser } from "../../parser/parser.js";
 import { ExecutionLimitError, ExitError } from "../errors.js";
 import { recordSubstitutionExit } from "../helpers/substitution-status.js";
 import { beginIsolatedShellState } from "../state-transaction.js";
+import { CAPTURE_STDOUT, withCapturedOutput } from "../terminal.js";
 import type { InterpreterContext } from "../types.js";
 import { escapeGlobChars } from "./glob-escape.js";
 
@@ -155,7 +156,9 @@ async function executeCommandSubstitutionFromString(
   ctx.state.suppressVerbose = true;
 
   try {
-    const result = await ctx.executeScript(ast);
+    const result = await withCapturedOutput(ctx, CAPTURE_STDOUT, () =>
+      ctx.executeScript(ast),
+    );
     const exitCode = result.exitCode;
     restoreState();
     ctx.substitutionDepth = savedDepth;

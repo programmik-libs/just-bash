@@ -3,17 +3,17 @@
  *
  * Without a host listener every command's output is collected and returned
  * when the whole script finishes. With one (`ExecOptions.onOutput`), output
- * that reaches the shell's own stdout and stderr is handed over as soon as the
+ * that reaches the shell's own stdout or stderr is handed over as soon as the
  * command that produced it finishes, and a `read` from the shell's own stdin
  * can wait for the host to supply more (`ExecOptions.readStdin`). That is what
  * an interactive program needs: its question must be visible before it waits
  * for the answer.
  *
- * Output stays collected wherever bash itself would not send it to the
- * terminal: pipeline stages before the last, command and process
- * substitution, and anything under a redirection of stdout or stderr. Those
- * scopes unset the listener while they run, so a command streams its output
- * only after its own redirections have been applied.
+ * A stream stays collected wherever bash itself would not write it to the
+ * terminal: stdout of a pipeline stage before the last and of a command
+ * substitution, both streams of a process substitution, and whatever a
+ * redirection reroutes. Those scopes mark the stream captured while they run,
+ * so a command streams its output only after its own redirections apply.
  */
 
 import type { RedirectionNode } from "../ast/types.js";
@@ -21,73 +21,118 @@ import { decodedTextFromResult } from "../encoding.js";
 import type { ExecResult, OutputListener } from "../types.js";
 import type { InterpreterContext } from "./types.js";
 
-/**
- * The listener for output produced right now, when that output reaches the
- * shell's own stdout and stderr.
- */
-export function terminalOutput(
+/** Bit of `capturedOutput` for stdout. */
+export const CAPTURE_STDOUT = 1;
+/** Bit of `capturedOutput` for stderr. */
+export const CAPTURE_STDERR = 2;
+const CAPTURE_BOTH = CAPTURE_STDOUT | CAPTURE_STDERR;
+
+/** The host listener and which streams written right now reach it. */
+export interface TerminalStreams {
+  listener: OutputListener;
+  stdout: boolean;
+  stderr: boolean;
+}
+
+/** Where output written right now goes, if any of it reaches the terminal. */
+export function terminalStreams(
   ctx: InterpreterContext,
-): OutputListener | undefined {
-  if ((ctx.substitutionDepth ?? 0) > 0) return undefined;
-  return ctx.state.streamOutput;
+): TerminalStreams | undefined {
+  const listener = ctx.state.streamOutput;
+  const captured = ctx.state.capturedOutput ?? 0;
+  if (!listener || captured === CAPTURE_BOTH) return undefined;
+  return {
+    listener,
+    stdout: (captured & CAPTURE_STDOUT) === 0,
+    stderr: (captured & CAPTURE_STDERR) === 0,
+  };
 }
 
-const INPUT_OPERATORS = new Set(["<", "<<", "<<-", "<<<", "<&"]);
-
-/** Whether any of `redirections` reroutes stdout or stderr. */
-export function redirectsOutput(
+/** Which of stdout and stderr `redirections` reroute. */
+export function redirectedStreams(
   redirections: readonly RedirectionNode[] | undefined,
-): boolean {
-  if (!redirections) return false;
-  return redirections.some(
-    (redirection) =>
-      !INPUT_OPERATORS.has(redirection.operator) ||
-      redirection.fd === 1 ||
-      redirection.fd === 2,
-  );
+): number {
+  let mask = 0;
+  for (const redirection of redirections ?? []) {
+    if (redirection.fdVariable) continue;
+    switch (redirection.operator) {
+      case "&>":
+      case "&>>":
+        mask |= CAPTURE_BOTH;
+        break;
+      case ">":
+      case ">>":
+      case ">|":
+      case ">&":
+        mask |= streamBit(redirection.fd ?? 1);
+        break;
+      default:
+        // Input operators default to fd 0; one aimed at 1 or 2 still
+        // replaces that stream.
+        mask |= streamBit(redirection.fd ?? 0);
+    }
+  }
+  return mask;
+}
+
+function streamBit(fd: number): number {
+  if (fd === 1) return CAPTURE_STDOUT;
+  if (fd === 2) return CAPTURE_STDERR;
+  return 0;
 }
 
 /**
- * Collect the output of `run` instead of streaming it, for a scope that
- * routes its output somewhere other than the terminal.
+ * Collect the streams in `mask` while `run` executes instead of streaming
+ * them, for a scope that sends them somewhere other than the terminal.
  */
 export async function withCapturedOutput<T>(
   ctx: InterpreterContext,
-  capture: boolean,
+  mask: number,
   run: () => Promise<T>,
 ): Promise<T> {
-  const listener = ctx.state.streamOutput;
-  if (!capture || !listener) return run();
-  ctx.state.streamOutput = undefined;
+  const saved = ctx.state.capturedOutput ?? 0;
+  if (!ctx.state.streamOutput || (saved | mask) === saved) return run();
+  ctx.state.capturedOutput = saved | mask;
   try {
     return await run();
   } finally {
-    ctx.state.streamOutput = listener;
+    ctx.state.capturedOutput = saved;
   }
 }
 
 /**
  * Hand a finished command's output to the terminal and return its result
- * without that output, so no enclosing scope delivers it a second time.
+ * without what was delivered, so no enclosing scope delivers it again.
  */
 export function streamResult(
   ctx: InterpreterContext,
   result: ExecResult,
-  listener: OutputListener,
+  terminal: TerminalStreams,
 ): ExecResult {
-  if (!result.stdout && !result.stderr) return result;
+  const sendStdout = terminal.stdout && result.stdout !== "";
+  const sendStderr = terminal.stderr && result.stderr !== "";
+  if (!sendStdout && !sendStderr) return result;
   const accounted = ctx.executionScope.accountResult(result, "stream");
-  const stdout = decodedTextFromResult(accounted);
-  if (stdout) listener("stdout", stdout);
-  if (accounted.stderr) listener("stderr", accounted.stderr);
-  return {
-    ...accounted,
-    stdout: "",
-    stderr: "",
-    stdoutKind: undefined,
-    stdoutEncoding: undefined,
-    internalOutputAccounting: { stdout: 0, stderr: 0 },
+  const accounting = accounted.internalOutputAccounting ?? {
+    stdout: 0,
+    stderr: 0,
   };
+  const remaining: ExecResult = { ...accounted };
+  if (sendStdout) {
+    terminal.listener("stdout", decodedTextFromResult(accounted));
+    remaining.stdout = "";
+    remaining.stdoutKind = undefined;
+    remaining.stdoutEncoding = undefined;
+  }
+  if (sendStderr) {
+    terminal.listener("stderr", accounted.stderr);
+    remaining.stderr = "";
+  }
+  remaining.internalOutputAccounting = {
+    stdout: sendStdout ? 0 : accounting.stdout,
+    stderr: sendStderr ? 0 : accounting.stderr,
+  };
+  return remaining;
 }
 
 /**
@@ -95,10 +140,10 @@ export function streamResult(
  * a file or a here-document. Returns the function that undoes it.
  */
 export function detachStdinReader(ctx: InterpreterContext): () => void {
-  const source = ctx.state.stdinReader;
-  if (!source) return () => {};
+  const reader = ctx.state.stdinReader;
+  if (!reader) return () => {};
   ctx.state.stdinReader = undefined;
   return () => {
-    ctx.state.stdinReader = source;
+    ctx.state.stdinReader = reader;
   };
 }

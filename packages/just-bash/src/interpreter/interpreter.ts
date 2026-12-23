@@ -114,9 +114,9 @@ import {
   executeUserScript as executeUserScriptHelper,
 } from "./subshell-group.js";
 import {
-  redirectsOutput,
+  redirectedStreams,
   streamResult,
-  terminalOutput,
+  terminalStreams,
   withCapturedOutput,
 } from "./terminal.js";
 import type {
@@ -553,8 +553,8 @@ export class Interpreter {
 
   /** Show a result's output now when it reaches the terminal. */
   private streamToTerminal(result: ExecResult): ExecResult {
-    const listener = terminalOutput(this.ctx);
-    return listener ? streamResult(this.ctx, result, listener) : result;
+    const terminal = terminalStreams(this.ctx);
+    return terminal ? streamResult(this.ctx, result, terminal) : result;
   }
 
   private async executePipeline(node: PipelineNode): Promise<ExecResult> {
@@ -577,13 +577,13 @@ export class Interpreter {
     // A command whose output reaches the terminal hands it over as soon as it
     // finishes; one that redirects stdout or stderr keeps everything inside it
     // collected until those redirections have been applied.
-    const listener = terminalOutput(this.ctx);
+    const terminal = terminalStreams(this.ctx);
     const result = await withCapturedOutput(
       this.ctx,
-      listener !== undefined && redirectsOutput(node.redirections),
+      terminal ? redirectedStreams(node.redirections) : 0,
       () => this.executeCommandWithSubstitutions(node, stdin, stdinOwned),
     );
-    return listener ? streamResult(this.ctx, result, listener) : result;
+    return terminal ? streamResult(this.ctx, result, terminal) : result;
   }
 
   private async executeCommandWithSubstitutions(

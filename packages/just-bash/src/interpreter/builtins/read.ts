@@ -20,7 +20,7 @@ import {
 } from "../helpers/ifs.js";
 import { checkNamerefReadonlyError } from "../helpers/readonly.js";
 import { result } from "../helpers/result.js";
-import { terminalOutput } from "../terminal.js";
+import { terminalStreams } from "../terminal.js";
 import type { InterpreterContext } from "../types.js";
 
 /**
@@ -312,10 +312,10 @@ export async function handleRead(
   // input, unless its stderr is captured: then it travels with the result.
   let promptOutput = "";
   if (stdinReader && prompt) {
-    const listener = terminalOutput(ctx);
-    if (listener) {
+    const terminal = terminalStreams(ctx);
+    if (terminal?.stderr) {
       ctx.executionScope.appendOutput("stderr", prompt, "read");
-      listener("stderr", prompt);
+      terminal.listener("stderr", prompt);
     } else {
       promptOutput = prompt;
     }
