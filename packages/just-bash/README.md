@@ -178,12 +178,15 @@ await env.exec("cat <<EOF\n  indented\nEOF", { rawScript: true });
 `onOutput` receives output while the script runs, and `readStdin` lets `read` wait for typed input, so a program can ask a question and get the answer:
 
 ```typescript
-await env.exec('read -p "Your name? " name\necho "Hello, $name!"', {
+const bash = new Bash();
+const typed = ["Ada\n"]; // stands in for a person at the keyboard
+
+await bash.exec('read -p "Your name? " name\necho "Hello, $name!"', {
   // Called as soon as a command that writes to the terminal finishes
-  onOutput: (stream, data) => terminal.write(data),
+  onOutput: (stream, data) => console.log(stream, data),
   // Called when `read` needs more of the script's own stdin;
   // resolve with the typed text, or null at end of input
-  readStdin: () => terminal.readLine(),
+  readStdin: async () => typed.shift() ?? null,
 });
 ```
 
